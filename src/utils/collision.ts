@@ -17,12 +17,22 @@ export interface HoopConfig {
   height: number;
 }
 
+export interface CollisionResult {
+  result: 'made' | 'rim' | 'none';
+  isSwish: boolean;
+  isBankShot: boolean;
+  rimSide?: 'left' | 'right' | 'top';
+}
+
 export function checkHoopCollision(
   ballX: number,
   ballY: number,
   ballRadius: number,
-  hoop: HoopConfig
-): 'made' | 'rim' | 'none' {
+  hoop: HoopConfig,
+  hasHitRim: boolean,
+  hasHitBackboard: boolean,
+  vy: number
+): CollisionResult {
   const hoopLeft = hoop.x - hoop.width / 2;
   const hoopRight = hoop.x + hoop.width / 2;
   const hoopTop = hoop.y;
@@ -33,25 +43,41 @@ export function checkHoopCollision(
   const ballTop = ballY - ballRadius;
   const ballBottom = ballY + ballRadius;
 
-  if (
-    ballX > hoopLeft + ballRadius * 0.3 &&
-    ballX < hoopRight - ballRadius * 0.3 &&
-    ballY > hoopTop + 2 &&
-    ballY < hoopBottom - 2
-  ) {
-    return 'made';
-  }
+  const isSwish = !hasHitRim && !hasHitBackboard;
+  const isBankShot = hasHitBackboard;
 
   if (
-    ballRight > hoopLeft - 3 &&
-    ballLeft < hoopRight + 3 &&
+    ballX > hoopLeft + ballRadius * 0.25 &&
+    ballX < hoopRight - ballRadius * 0.25 &&
+    ballY > hoopTop + 3 &&
+    ballY < hoopBottom - 3 &&
+    vy > 0
+  ) {
+    return { result: 'made', isSwish, isBankShot };
+  }
+
+  let rimSide: 'left' | 'right' | 'top' | undefined;
+
+  if (ballRight > hoopLeft - 3 && ballLeft < hoopLeft + 5 &&
+      ballBottom > hoopTop - 5 && ballTop < hoopTop + 10) {
+    rimSide = 'left';
+  } else if (ballLeft < hoopRight + 3 && ballRight > hoopRight - 5 &&
+             ballBottom > hoopTop - 5 && ballTop < hoopTop + 10) {
+    rimSide = 'right';
+  } else if (
+    ballRight > hoopLeft &&
+    ballLeft < hoopRight &&
     ballBottom > hoopTop - 3 &&
-    ballTop < hoopTop + 8
+    ballTop < hoopTop + 5
   ) {
-    return 'rim';
+    rimSide = 'top';
   }
 
-  return 'none';
+  if (rimSide) {
+    return { result: 'rim', isSwish: false, isBankShot, rimSide };
+  }
+
+  return { result: 'none', isSwish: false, isBankShot };
 }
 
 export function checkBackboardCollision(

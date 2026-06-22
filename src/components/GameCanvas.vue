@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed } from 'vue';
-import { useGameStore } from '@/stores/gameStore';
+import { useGameStore, IDEAL_PARAMS } from '@/stores/gameStore';
 import { useGamePhysics } from '@/composables/useGamePhysics';
 import { useAnimation } from '@/composables/useAnimation';
+import { useShotAnalysis } from '@/composables/useShotAnalysis';
+import { useAICoach } from '@/composables/useAICoach';
 import {
   checkHoopCollision,
   checkBackboardCollision,
@@ -12,13 +14,27 @@ import {
 } from '@/utils/collision';
 
 const emit = defineEmits<{
-  (e: 'shot-made'): void;
-  (e: 'shot-missed'): void;
+  (e: 'shot-complete', data: {
+    made: boolean;
+    spin: number;
+    isSwish: boolean;
+    isBankShot: boolean;
+    hitRim: boolean;
+    analysis: {
+      angleScore: number;
+      powerScore: number;
+      spinScore: number;
+      overallScore: number;
+    };
+    aiFeedback: string;
+  }): void;
 }>();
 
 const gameStore = useGameStore();
-const { ball, calculateTrajectory, launchBall, updateBallPosition, applyBounce, applyBackboardBounce, stopBall, resetBall } = useGamePhysics();
+const { ball, calculateTrajectory, launchBall, updateBallPosition, applyBounce, applyBackboardBounce, applyRimBounce, stopBall, resetBall } = useGamePhysics();
 const { netSwingAngle, particles, triggerNetSwing, createParticles, updateParticles, drawParticles } = useAnimation();
+const { analyzeShot } = useShotAnalysis();
+const { generateFeedback } = useAICoach();
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const containerRef = ref<HTMLDivElement | null>(null);
@@ -48,23 +64,36 @@ const playerY = GROUND_Y - 80;
 const ballStartX = computed(() => playerX.value + 30);
 const ballStartY = computed(() => playerY - 20);
 
+const currentSpin = computed(() => IDEAL_PARAMS[gameStore.currentPosition].idealSpin);
+
 const trajectoryPoints = computed(() => {
   if (gameStore.isCharging && gameStore.power > 0) {
     return calculateTrajectory(
       gameStore.angle,
       gameStore.power,
       ballStartX.value,
-      ballStartY.value
+      ballStartY.value,
+      currentSpin.value
     );
   }
   return [];
 });
 
+const isThreePointMode = computed(() => gameStore.currentMode === 'threePoint');
+
 function drawBackground(ctx: CanvasRenderingContext2D) {
   const gradient = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
-  gradient.addColorStop(0, '#1a0f0a');
-  gradient.addColorStop(0.5, '#2C1810');
-  gradient.addColorStop(1, '#3d2317');
+  
+  if (isThreePointMode.value) {
+    gradient.addColorStop(0, '#0a1628');
+    gradient.addColorStop(0.5, '#1D428A');
+    gradient.addColorStop(1, '#2d5a8a');
+  } else {
+    gradient.addColorStop(0, '#1a0f0a');
+    gradient.addColorStop(0.5, '#2C1810');
+    gradient.addColorStop(1, '#3d2317');
+  }
+  
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
@@ -72,7 +101,7 @@ function drawBackground(ctx: CanvasRenderingContext2D) {
     CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2, 0,
     CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2, 400
   );
-  spotlight.addColorStop(0, 'rgba(255, 200, 100, 0.15)');
+  spotlight.addColorStop(0, isThreePointMode.value ? 'rgba(200, 100, 100, 0.2)' : 'rgba(255, 200, 100, 0.15)');
   spotlight.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = spotlight;
   ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
@@ -107,6 +136,16 @@ function drawBackground(ctx: CanvasRenderingContext2D) {
     ctx.ellipse(x, GROUND_Y - 10, 15, 25, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  if (isThreePointMode.value) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.arc(750, GROUND_Y, 237, Math.PI, 0);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
 }
 
 function drawPlayer(ctx: CanvasRenderingContext2D) {
@@ -118,7 +157,7 @@ function drawPlayer(ctx: CanvasRenderingContext2D) {
   ctx.ellipse(x, y + 50, 25, 40, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#e74c3c';
+  ctx.fillStyle = isThreePointMode.value ? '#1D428A' : '#e74c3c';
   ctx.beginPath();
   ctx.ellipse(x, y + 35, 22, 30, 0, 0, Math.PI * 2);
   ctx.fill();
@@ -240,10 +279,40 @@ function drawTrajectory(ctx: CanvasRenderingContext2D) {
       ctx.fill();
     }
   });
+
+  const ideal = IDEAL_PARAMS[gameStore.currentPosition];
+  if (gameStore.angle >= ideal.minAngle && gameStore.angle <= ideal.maxAngle) {
+    ctx.fillStyle = 'rgba(46, 125, 50, 0.3)';
+    ctx.fillRect(10, GROUND_Y - 30, 100, 20);
+    ctx.fillStyle = '#2E7D32';
+    ctx.font = '12px Arial';
+    ctx.textAlign = 'left';
+    ctx.fillText('✓ 角度理想', 15, GROUND_Y - 15);
+  }
+}
+
+function drawBallTrail(ctx: CanvasRenderingContext2D) {
+  const b = ball.value;
+  if (!b.isFlying || b.trail.length < 2) return;
+
+  for (let i = b.trail.length - 1; i >= 0; i--) {
+    const t = b.trail[i];
+    const size = BALL_RADIUS * (1 - i / b.trail.length) * 0.6;
+    
+    ctx.save();
+    ctx.globalAlpha = t.alpha * 0.4;
+    ctx.fillStyle = '#FF8C42';
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 function drawBall(ctx: CanvasRenderingContext2D) {
   const b = ball.value;
+
+  drawBallTrail(ctx);
 
   ctx.save();
   ctx.translate(b.x, b.y);
@@ -289,38 +358,118 @@ function drawBall(ctx: CanvasRenderingContext2D) {
   }
 }
 
+function drawMoneyBallIndicator(ctx: CanvasRenderingContext2D) {
+  if (!isThreePointMode.value || !gameStore.isMoneyBallCurrent) return;
+  
+  ctx.save();
+  ctx.globalAlpha = 0.8;
+  
+  const gradient = ctx.createRadialGradient(
+    ballStartX.value, ballStartY.value - 50, 0,
+    ballStartX.value, ballStartY.value - 50, 40
+  );
+  gradient.addColorStop(0, 'rgba(255, 215, 0, 0.8)');
+  gradient.addColorStop(1, 'rgba(255, 215, 0, 0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc(ballStartX.value, ballStartY.value - 50, 40, 0, Math.PI * 2);
+  ctx.fill();
+  
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 14px Noto Sans SC';
+  ctx.textAlign = 'center';
+  ctx.fillText('💰 花球', ballStartX.value, ballStartY.value - 45);
+  
+  ctx.restore();
+}
+
 function checkCollisions() {
   const b = ball.value;
   const hoop = hoopConfig.value;
   const backboard = backboardConfig.value;
 
-  const hoopResult = checkHoopCollision(b.x, b.y, BALL_RADIUS, hoop);
-
-  if (hoopResult === 'made') {
-    triggerNetSwing();
-    createParticles(hoop.x, hoop.y + 25, 15, '#FFD700');
-    stopBall();
-    setTimeout(() => {
-      emit('shot-made');
-      resetBall(ballStartX.value, ballStartY.value);
-    }, 800);
-    return;
-  }
-
-  if (hoopResult === 'rim') {
-    applyBounce(0.4);
-    createParticles(b.x, b.y, 5, '#C0C0C0');
-  }
-
-  if (checkBackboardCollision(b.x, b.y, BALL_RADIUS, backboard)) {
+  if (!b.hasHitBackboard && checkBackboardCollision(b.x, b.y, BALL_RADIUS, backboard)) {
     applyBackboardBounce();
     createParticles(b.x, b.y, 8, '#FFFFFF');
   }
 
+  const hoopResult = checkHoopCollision(
+    b.x, b.y, BALL_RADIUS, hoop,
+    b.hasHitRim, b.hasHitBackboard, b.vy
+  );
+
+  if (hoopResult.result === 'made') {
+    triggerNetSwing();
+    
+    const particleColor = hoopResult.isSwish ? '#FFD700' : '#2E7D32';
+    const particleCount = hoopResult.isSwish ? 25 : 15;
+    createParticles(hoop.x, hoop.y + 25, particleCount, particleColor);
+    
+    if (hoopResult.isSwish) {
+      createParticles(hoop.x, hoop.y, 10, '#FFFFFF');
+    }
+
+    const analysis = analyzeShot(
+      gameStore.angle,
+      gameStore.power,
+      b.spin,
+      gameStore.currentPosition,
+      true,
+      hoopResult.isSwish,
+      hoopResult.isBankShot
+    );
+
+    const aiFeedback = generateFeedback(analysis, gameStore.currentPosition, true, gameStore.combo);
+
+    stopBall();
+    
+    setTimeout(() => {
+      emit('shot-complete', {
+        made: true,
+        spin: b.spin,
+        isSwish: hoopResult.isSwish,
+        isBankShot: hoopResult.isBankShot,
+        hitRim: b.hasHitRim,
+        analysis,
+        aiFeedback: aiFeedback.suggestions.join(' | '),
+      });
+      resetBall(ballStartX.value, ballStartY.value);
+    }, 800);
+    
+    return;
+  }
+
+  if (hoopResult.result === 'rim' && hoopResult.rimSide) {
+    applyRimBounce(hoopResult.rimSide);
+    createParticles(b.x, b.y, 5, '#C0C0C0');
+  }
+
   if (checkGroundCollision(b.y, BALL_RADIUS, GROUND_Y)) {
-    if (b.vy < 2) {
+    if (Math.abs(b.vy) < 2) {
       stopBall();
-      emit('shot-missed');
+      
+      const analysis = analyzeShot(
+        gameStore.angle,
+        gameStore.power,
+        b.spin,
+        gameStore.currentPosition,
+        false,
+        false,
+        b.hasHitBackboard
+      );
+
+      const aiFeedback = generateFeedback(analysis, gameStore.currentPosition, false, gameStore.combo);
+
+      emit('shot-complete', {
+        made: false,
+        spin: b.spin,
+        isSwish: false,
+        isBankShot: b.hasHitBackboard,
+        hitRim: b.hasHitRim,
+        analysis,
+        aiFeedback: aiFeedback.suggestions.join(' | '),
+      });
+      
       setTimeout(() => {
         resetBall(ballStartX.value, ballStartY.value);
       }, 500);
@@ -333,7 +482,29 @@ function checkCollisions() {
 
   if (b.x > CANVAS_WIDTH + 50 || b.x < -50) {
     stopBall();
-    emit('shot-missed');
+    
+    const analysis = analyzeShot(
+      gameStore.angle,
+      gameStore.power,
+      b.spin,
+      gameStore.currentPosition,
+      false,
+      false,
+      b.hasHitBackboard
+    );
+
+    const aiFeedback = generateFeedback(analysis, gameStore.currentPosition, false, gameStore.combo);
+
+    emit('shot-complete', {
+      made: false,
+      spin: b.spin,
+      isSwish: false,
+      isBankShot: b.hasHitBackboard,
+      hitRim: b.hasHitRim,
+      analysis,
+      aiFeedback: aiFeedback.suggestions.join(' | '),
+    });
+    
     setTimeout(() => {
       resetBall(ballStartX.value, ballStartY.value);
     }, 300);
@@ -352,6 +523,7 @@ function gameLoop() {
   drawBackground(ctx);
   drawPlayer(ctx);
   drawHoop(ctx);
+  drawMoneyBallIndicator(ctx);
 
   if (!ball.value.isFlying) {
     drawTrajectory(ctx);
@@ -378,7 +550,13 @@ function shoot() {
   if (ball.value.isFlying || gameStore.gameStatus !== 'playing') return;
   if (gameStore.power === 0) return;
 
-  launchBall(gameStore.angle, gameStore.power, ballStartX.value, ballStartY.value);
+  launchBall(
+    gameStore.angle,
+    gameStore.power,
+    ballStartX.value,
+    ballStartY.value,
+    currentSpin.value
+  );
   gameStore.stopCharging();
 }
 
@@ -440,7 +618,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="containerRef" class="relative w-full max-w-[900px] mx-auto rounded-xl overflow-hidden shadow-2xl border-4 border-basketball-orange">
+  <div 
+    ref="containerRef" 
+    class="relative w-full max-w-[900px] mx-auto rounded-xl overflow-hidden shadow-2xl border-4 transition-all duration-300"
+    :class="isThreePointMode ? 'border-blue-500' : 'border-basketball-orange'"
+  >
     <canvas
       ref="canvasRef"
       :width="CANVAS_WIDTH"
