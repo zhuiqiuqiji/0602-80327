@@ -17,7 +17,12 @@ const powerColor = computed(() => {
 watch(() => gameStore.isCharging, (charging) => {
   if (charging) {
     chargeInterval = window.setInterval(() => {
-      gameStore.setPower((gameStore.power + 2) % 101);
+      const newPower = gameStore.power + 2;
+      if (newPower <= 100) {
+        gameStore.setPower(newPower);
+      } else {
+        gameStore.setPower(100);
+      }
     }, 30);
   } else {
     if (chargeInterval) {

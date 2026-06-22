@@ -34,19 +34,23 @@ export function useGamePhysics() {
     power: number,
     startX: number,
     startY: number,
-    steps: number = 40
+    steps: number = 80
   ): TrajectoryPoint[] {
     const points: TrajectoryPoint[] = [];
     const radians = (angle * Math.PI) / 180;
     const velocity = power * VELOCITY_MULTIPLIER;
-    const vx = velocity * Math.cos(radians);
-    const vy = velocity * Math.sin(radians);
+    let simVx = velocity * Math.cos(radians);
+    let simVy = velocity * Math.sin(radians);
+    let simX = startX;
+    let simY = startY;
 
     for (let i = 0; i < steps; i++) {
-      const t = i * 1.5;
-      const x = startX + vx * t;
-      const y = startY - (vy * t - 0.5 * GRAVITY * t * t);
-      points.push({ x, y });
+      if (i % 2 === 0) {
+        points.push({ x: simX, y: simY });
+      }
+      simVy -= GRAVITY;
+      simX += simVx;
+      simY -= simVy;
     }
 
     return points;

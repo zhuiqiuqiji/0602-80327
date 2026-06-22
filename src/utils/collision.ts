@@ -34,19 +34,19 @@ export function checkHoopCollision(
   const ballBottom = ballY + ballRadius;
 
   if (
-    ballX > hoopLeft + ballRadius * 0.5 &&
-    ballX < hoopRight - ballRadius * 0.5 &&
-    ballTop > hoopTop - ballRadius &&
-    ballBottom < hoopBottom + ballRadius
+    ballX > hoopLeft + ballRadius * 0.3 &&
+    ballX < hoopRight - ballRadius * 0.3 &&
+    ballY > hoopTop + 2 &&
+    ballY < hoopBottom - 2
   ) {
     return 'made';
   }
 
   if (
-    ballRight > hoopLeft - 2 &&
-    ballLeft < hoopRight + 2 &&
-    ballBottom > hoopTop - 5 &&
-    ballTop < hoopTop + 5
+    ballRight > hoopLeft - 3 &&
+    ballLeft < hoopRight + 3 &&
+    ballBottom > hoopTop - 3 &&
+    ballTop < hoopTop + 8
   ) {
     return 'rim';
   }
